@@ -1,0 +1,74 @@
+// Start-up, header, right-click menu and keyboard
+import { S, P, api, on, emit, commit, undo, redo, saveNow, newProject, resetHistory, toast, selClips, clip, clipsOn, mainTrack, isMain, duration, fps, migrate, mediaOf, end, q } from './state.js';
+import { initPreview, toggle, seek, pause, play, requestRender } from './player.js';
+import { initTimeline, setZoom, fitZoom, scrollToTime } from './timeline.js';
+import { initPanels, uploadFiles, openPanel, openProject, sizeDialog } from './panels.js';
+import { initInspector, toggleLoop } from './inspector.js';
+import { initShorts } from './shorts.js';
+import { initMusic } from './musicvid.js';
+import { init3d } from './threed.js';
+import { initStage } from './stage.js';
+import { initExport, openExport } from './exporter.js';
+import * as A from './actions.js';
+import { paintShape } from './previews.js';
+import { installFonts, loadUsed } from './fonts.js';
+import { menu, modal, closeModal, closeMenu } from './ui.js';
+import { icon } from './icons.js';
+const $ = i => document.getElementById(i);
+async function boot() {
+  document.querySelectorAll('[data-icon]').forEach(e => e.insertAdjacentHTML('afterbegin', icon(e.dataset.icon, +e.dataset.size || 19)));
+  if (!document.createElement('canvas').getContext('webgl2')) throw new Error('This browser cannot use the graphics card (WebGL2). Open FrameForge in an up-to-date Edge or Chrome, and turn on "Use graphics acceleration" in its settings.');
+  [S.info, S.luts, S.userFonts] = await Promise.all(['/api/info', '/api/luts', '/api/fonts'].map(u => api.get(u).catch(() => null))); S.luts ||= []; S.userFonts ||= []; installFonts(document.fonts, S.userFonts);
+  await loadMedia(); await firstProject(); initPreview($('cv')); initStage(); initInspector(); initTimeline($('timeline')); initPanels(); initExport(); initShorts(); initMusic(); init3d(); on('openProjectByName', openProject); on('seek', seek);
+  header(); drop(); keys(); clipMenu(); sizer(); resetHistory(); emit('change'); emit('time'); loadUsed(document.fonts, P()); setTimeout(fitZoom, 60); poll();
+  on('change', fontsUsed); new MutationObserver(() => $('inspector').querySelectorAll('[data-shp]').forEach(c => { if (!c._d) { c._d = 1; paintShape(c); } })).observe($('inspector'), { childList: true, subtree: true });
+  const ping = () => fetch('/api/ping').catch(() => { }); ping(); try { const w = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),15000)']))); w.onmessage = ping; } catch (e) { setInterval(ping, 15000); }
+  addEventListener('beforeunload', () => { if (S.dirty) navigator.sendBeacon?.('/api/projects/' + encodeURIComponent(P().name), new Blob([JSON.stringify(P())], { type: 'application/json' })); });
+  on('fit', () => setTimeout(fitZoom, 30)); const lbl = () => { $('sizeLbl').textContent = `${P().width} × ${P().height}`; }; lbl(); on('change', lbl); on('loaded', () => { $('projName').value = P().name; loadUsed(document.fonts, P()); setTimeout(fitZoom, 30); requestRender(); });
+  on('previewCut', c => { const d = c.transIn.dur; peek(c.start - d / 2 - .4, c.start + d / 2 + .4); }); on('previewAnim', ({ c, k }) => { const d = k === 'textAnim' ? c.textAnimDur || 1.2 : c.animDur || .5; k === 'animOut' ? peek(end(c) - (c.animOutDur || d) - .3, end(c) - .04) : peek(c.start, c.start + d + .5); });
+}
+let peekT = 0, fk = ''; // play a short part to show what changed, then return
+function peek(a, b) { clearInterval(peekT); if (S.playing) return; const back = S.time; a = Math.max(0, a); b = Math.min(duration() - .05, b); if (b <= a) return; seek(a); play(); peekT = setInterval(() => { if (!S.playing) return clearInterval(peekT); if (S.time >= b) { clearInterval(peekT); pause(); seek(back); } }, 30); }
+function fontsUsed() { const k = [...new Set(P().clips.filter(c => c.type === 'text').map(c => c.font + c.bold))].join(); if (k !== fk) { fk = k; loadUsed(document.fonts, P()); } }
+async function loadMedia() { S.media = Object.fromEntries((await api.get('/api/media')).map(m => [m.id, m])); }
+let mT = 0; const sig = () => JSON.stringify(Object.values(S.media).map(m => [m.id, m.status, m.proxy, m.strip, m.peaks, m.thumb]));
+async function poll() { clearTimeout(mT); const busy = Object.values(S.media).some(m => m.status !== 'ready'); if (busy) try { const b = sig(); await loadMedia(); if (sig() !== b) emit('media'); } catch (e) { } mT = setTimeout(poll, busy ? 1500 : 4000); }
+on('media', () => { clearTimeout(mT); mT = setTimeout(poll, 800); });
+async function firstProject() { let l = [], n = null; try { l = await api.get('/api/projects'); n = localStorage.getItem('ff_last'); } catch (e) { } if (!l.some(p => p.name === n)) n = l[0]?.name; if (n) try { S.project = migrate(await api.get('/api/projects/' + encodeURIComponent(n))); } catch (e) { } if (!S.project) { S.project = newProject('My first video'); await saveNow(); } $('projName').value = P().name; }
+function header() {
+  $('btnUndo').onclick = undo; $('btnRedo').onclick = redo; $('btnResize').onclick = sizeDialog; $('btnKeys').onclick = shortcuts; $('btnInsp').onclick = () => document.body.classList.toggle('insp-off');
+  $('btnTheme').onclick = () => { const r = document.documentElement, t = r.dataset.theme === 'dark' ? 'light' : 'dark'; r.dataset.theme = t; try { localStorage.ff_theme = t; } catch (e) { } emit('theme'); emit('select'); };
+  const nm = $('projName'); nm.onchange = async () => { const old = P().name, n = nm.value.replace(/[^\p{L}\p{N}_\- .]/gu, '').trim(); if (!n || n === old) { nm.value = old; return; } if ((await api.get('/api/projects')).some(p => p.name === n)) { toast('A project with that name already exists'); nm.value = old; return; } P().name = nm.value = n; await saveNow(); if (!S.dirty) await api.del('/api/projects/' + encodeURIComponent(old)); }; nm.onkeydown = e => { if (e.key === 'Enter') nm.blur(); };
+  const st = $('saveState'); on('saving', s => { st.textContent = s === 'saved' ? 'Saved' : s === 'error' ? 'Not saved. Is FrameForge still running?' : 'Saving'; st.className = 'save ' + s; });
+}
+function sizer() { const b = $('tlSize'), set = h => document.documentElement.style.setProperty('--tl-h', Math.max(130, Math.min(innerHeight - 330, h)) + 'px'); try { const h = +localStorage.ff_tl; if (h) set(h); else if (innerHeight < 760) set(230); } catch (e) { } b.onpointerdown = e => { b.setPointerCapture(e.pointerId); b.onpointermove = e => set(innerHeight - e.clientY - 2); b.onpointerup = () => { b.onpointermove = null; try { localStorage.ff_tl = parseInt(document.documentElement.style.getPropertyValue('--tl-h')); } catch (e) { } }; }; }
+function drop() { const o = $('dropOverlay'); let n = 0; const F = e => e.dataTransfer?.types.includes('Files'); addEventListener('dragenter', e => { if (F(e)) { n++; o.classList.add('show'); } }); addEventListener('dragleave', e => { if (F(e) && !(n = Math.max(0, n - 1))) o.classList.remove('show'); }); addEventListener('dragover', e => { if (F(e)) e.preventDefault(); }); addEventListener('drop', e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); n = 0; o.classList.remove('show'); openPanel('uploads'); uploadFiles([...e.dataTransfer.files]); }); }
+function clipMenu() {
+  on('clipMenu', ({ x, y }) => {
+    const l = selClips(), c = l[0], m = c && mediaOf(c), sep = { sep: 1 }; if (!c) return menu(x, y, [{ ic: 'copy', label: 'Paste', key: 'Ctrl+V', fn: A.paste, off: !S.clipboard }, { ic: 'flag', label: 'Add marker', key: 'M', fn: A.addMarker }, { ic: 'trash', label: 'Clear markers', fn: () => { P().markers = []; commit({ noCompact: true }); } }, { ic: 'adjust', label: 'Adjustment layer', fn: A.addAdjust }]);
+    const v = c.type === 'video', au = c.type === 'audio', run = f => async () => { try { await f(); } catch (e) { toast(e.message, 5000); } };
+    menu(x, y, [{ ic: 'scissors', label: 'Split at playhead', key: 'S', fn: () => A.splitAt() }, { ic: 'copy', label: 'Duplicate', key: 'Ctrl+D', fn: A.duplicateSel }, { ic: 'copy', label: 'Copy', key: 'Ctrl+C', fn: A.copySel }, { ic: 'trash', label: 'Delete', key: 'Del', fn: () => A.deleteSel() }, { ic: 'trash', label: 'Delete and close the gap', key: 'Shift+Del', fn: () => A.deleteSel(true) }, sep,
+      { ic: 'palette', label: 'Copy style', key: 'Ctrl+Shift+C', fn: A.copyStyle }, { ic: 'palette', label: 'Paste style', key: 'Ctrl+Shift+V', fn: A.pasteStyle, off: !S.style }, ...(l.length > 1 && !(c.groupId && l.every(k => k.groupId === c.groupId)) ? [{ ic: 'group', label: 'Group', key: 'Ctrl+G', fn: A.groupSel }] : []), ...(c.groupId ? [{ ic: 'ungroup', label: 'Ungroup', key: 'Ctrl+Shift+G', fn: A.ungroupSel }] : []), sep,
+      ...(au ? [] : [{ ic: 'up', label: 'Bring forward', fn: () => A.moveLayer(l, 1) }, { ic: 'down', label: 'Send backward', fn: () => A.moveLayer(l, -1) }, { ic: 'eye', label: S.soloClip === c.id ? 'Show everything again' : 'Show only this', fn: () => { S.soloClip = S.soloClip === c.id ? null : c.id; requestRender(); } }]),
+      ...(m || ['color', 'shape'].includes(c.type) ? [{ ic: 'swap', label: 'Replace', fn: () => emit('replace', c) }] : []), ...(c.type === 'text' ? [{ ic: 'cube', label: 'Make a 3D version', fn: () => emit('open3d', { scene: 'title', text: c.text, font: c.font }) }] : []), ...(v ? [{ ic: 'snow', label: 'Freeze this frame', fn: run(() => A.freezeFrame(c)) }, { ic: 'rewind', label: 'Reverse', fn: run(() => A.reverseClip(c)) }, { ic: 'music', label: 'Separate sound', fn: () => A.detachAudio(c), off: !m?.hasAudio }] : []), ...(v || au ? [{ ic: 'loop', label: c.loop ? 'Stop looping' : 'Loop', fn: () => toggleLoop(l) }] : []), sep, { ic: 'lock', label: c.locked ? 'Unlock' : 'Lock', fn: () => { const z = !c.locked; l.forEach(k => k.locked = z); commit({ noCompact: true }); } }]);
+  });
+}
+const KEYS = [['Space', 'Play or pause'], ['J K L', 'Back, stop, forward'], ['← →', 'One frame'], ['Shift ← →', 'One second'], ['↑ ↓', 'Previous or next cut'], ['Home End', 'Start or end'], ['S', 'Split'], ['Del', 'Delete'], ['Shift Del', 'Delete, close gap'], ['Ctrl Z / Y', 'Undo, redo'], ['Ctrl C / V', 'Copy, paste'], ['Ctrl D', 'Duplicate'], ['Ctrl G', 'Group'], ['Ctrl Shift C / V', 'Copy, paste style'], ['Ctrl A', 'Select all'], ['M', 'Marker'], ['I O', 'Set repeat range'], ['X', 'Clear repeat range'], ['K while paused', 'Keyframe position'], ['[ ]', 'Trim start, end to playhead'], ['Alt + arrows', 'Nudge on canvas'], ['+ −', 'Zoom timeline'], ['Ctrl E', 'Export'], ['Alt while dragging', 'No snapping']];
+const shortcuts = () => modal('Keyboard shortcuts', `<div class="keys">${KEYS.map(([k, l]) => `<span>${l}<kbd>${k}</kbd></span>`).join('')}</div>`);
+function trimTo(side) { for (const c of selClips().length ? selClips() : clipsOn(mainTrack().id).filter(c => S.time > c.start && S.time < end(c))) { if (S.time <= c.start || S.time >= end(c)) continue; const was = new Set(P().clips.map(k => k.id)); S.selected = new Set([c.id]); A.splitAt(); const nw = P().clips.find(k => !was.has(k.id)), kill = side === 'start' ? c.id : nw?.id; if (nw) { S.selected = new Set([kill]); const t = c.start; A.deleteSel(); if (side === 'start' && isMain(nw) && S.magnetic) seek(t); } } }
+function keys() {
+  addEventListener('keydown', e => {
+    const tag = e.target.tagName; if ((tag === 'INPUT' && !['range', 'checkbox', 'color'].includes(e.target.type)) || tag === 'TEXTAREA' || tag === 'SELECT') { if (e.key === 'Escape') e.target.blur(); return; } if (e.key === 'Escape') { closeMenu(); if ($('modal').classList.contains('show')) return closeModal(); const pg = document.querySelector('.page.show'); if (pg) return pg.classList.remove('show'); return A.clearSel(); } if ($('modal').classList.contains('show') || document.querySelector('.page.show')) return;
+    const k = e.key.toLowerCase(), sh = e.shiftKey, F = fps(), go = f => { e.preventDefault(); f(); };
+    if (e.ctrlKey || e.metaKey) { const m = { z: sh ? redo : undo, y: redo, s: () => saveNow().then(() => toast('Saved')), c: sh ? A.copyStyle : A.copySel, v: sh ? A.pasteStyle : A.paste, x: () => { A.copySel(); A.deleteSel(); }, d: A.duplicateSel, a: () => A.select(P().clips.map(c => c.id)), b: () => A.splitAt(), g: sh ? A.ungroupSel : A.groupSel, e: openExport }[k]; if (m) go(m); return; }
+    if (e.altKey && k.startsWith('arrow')) return go(() => { const d = sh ? 10 : 1; for (const c of selClips()) { if (k === 'arrowleft') A.writeProp(c, 'x', c.x - d); if (k === 'arrowright') A.writeProp(c, 'x', c.x + d); if (k === 'arrowup') A.writeProp(c, 'y', c.y - d); if (k === 'arrowdown') A.writeProp(c, 'y', c.y + d); } commit({ noCompact: true }); }); if (e.altKey) return;
+    const M = { ' ': () => { stop(); toggle(); }, s: () => A.splitAt(), delete: () => A.deleteSel(sh), backspace: () => A.deleteSel(sh), arrowleft: () => { pause(); seek(q(S.time) - (sh ? 1 : 1 / F)); }, arrowright: () => { pause(); seek(q(S.time) + (sh ? 1 : 1 / F)); }, arrowup: () => { seek(A.seekCut(-1)); scrollToTime(S.time); }, arrowdown: () => { seek(A.seekCut(1)); scrollToTime(S.time); }, home: () => { seek(0); scrollToTime(0); }, end: () => { seek(duration()); scrollToTime(duration()); }, m: A.addMarker, '+': () => setZoom(S.zoom * 1.5), '=': () => setZoom(S.zoom * 1.5), '-': () => setZoom(S.zoom / 1.5), '[': () => trimTo('start'), ']': () => trimTo('end'), '?': shortcuts, f: fitZoom,
+      k: () => { if (S.playing || spd) { stop(); pause(); } else { const l = selClips().filter(c => c.type !== 'audio'); if (l.length) { for (const c of l) for (const p of ['x', 'y', 'scale', 'rot']) A.setKey(c, p, c.kf?.[p]?.length ? cur(c, p) : c[p] ?? (p === 'scale' ? 1 : 0)); commit({ noCompact: true }); toast('Keyframe added'); } } }, l: () => shuttle(1), j: () => shuttle(-1), i: () => rng(0), o: () => rng(1), x: () => { S.range = null; emit('change'); } }; if (M[k]) go(M[k]);
+  });
+}
+import { kfAt } from './model.js';
+const cur = (c, p) => kfAt(c.kf[p], A.localT(c));
+function rng(i) { const r = S.range || [0, duration()]; r[i] = q(S.time); if (r[1] <= r[0]) r[1 - i] = i ? 0 : duration(); S.range = [...r]; emit('change'); toast(`Repeating ${r[0].toFixed(1)} s to ${r[1].toFixed(1)} s. Press X to clear`); }
+let spd = 0, sT = 0; function stop() { spd = 0; cancelAnimationFrame(sT); }
+function shuttle(d) { if (d > 0 && spd <= 0) { stop(); spd = 1; return play(); } spd = d > 0 ? Math.min(8, spd * 2) : spd < 0 ? Math.max(-8, spd * 2) : -1; cancelAnimationFrame(sT); pause(); let last = performance.now(); const f = n => { seek(S.time + (n - last) / 1000 * spd); last = n; if (S.time > 0 && S.time < duration()) sT = requestAnimationFrame(f); else stop(); }; sT = requestAnimationFrame(f); }
+boot().catch(e => { console.error(e); document.body.insertAdjacentHTML('beforeend', `<div class="fatal"><h1>FrameForge could not start</h1><p>${e.message}</p><p>Check that the FrameForge program is still running, then reload this page.</p></div>`); });

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FrameForge Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317212b'/%3E%3Cpath d='M8 8h16v5H14v3h8v5h-8v4H8z' fill='%23ff6a35'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script>try{document.documentElement.dataset.theme=localStorage.ff_theme||'light'}catch(e){}</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><svg width="26" height="26" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="currentColor"/><path d="M8 8h16v5H14v3h8v5h-8v4H8z" fill="var(--acc)"/></svg><b>FrameForge</b></div>
+  <nav class="pages"><button class="on">Editor</button><button data-page="shorts">Shorts</button><button data-page="music">Music video</button><button data-page="threed">3D studio</button></nav>
+  <input type="text" id="projName" class="projname" spellcheck="false" title="Click to rename">
+  <span id="saveState" class="save saved">Saved</span>
+  <span class="grow"></span>
+  <button class="iconb" id="btnUndo" title="Undo (Ctrl+Z)" data-icon="undo"></button>
+  <button class="iconb" id="btnRedo" title="Redo (Ctrl+Y)" data-icon="redo"></button>
+  <span class="grow"></span>
+  <button class="btn ghost" id="btnResize" data-icon="resize" data-size="16"><span id="sizeLbl"></span></button>
+  <button class="iconb" id="btnKeys" title="Keyboard shortcuts (?)">?</button>
+  <button class="iconb" id="btnTheme" title="Light or dark" data-icon="sun"></button>
+  <button class="iconb" id="btnInsp" title="Show or hide the settings panel" data-icon="panelr"></button>
+  <button class="pill" id="jobsPill" hidden></button>
+  <button class="btn primary" id="btnExport" data-icon="download" data-size="16">Export</button>
+</header>
+<div class="app">
+  <nav class="rail">
+    <button data-panel="uploads" data-icon="upload"><span>Media</span></button>
+    <button data-panel="templates" data-icon="grid"><span>Templates</span></button>
+    <button data-panel="text" data-icon="type"><span>Text</span></button>
+    <button data-panel="elements" data-icon="shapes"><span>Elements</span></button>
+    <button data-panel="effects" data-icon="sparkles"><span>Effects</span></button>
+    <button data-panel="transitions" data-icon="transition"><span>Transitions</span></button>
+    <button data-panel="filters" data-icon="palette"><span>Filters</span></button>
+    <button data-panel="audio" data-icon="music"><span>Audio</span></button>
+    <button data-panel="captions" data-icon="caption"><span>Captions</span></button>
+    <button data-panel="magic" data-icon="wand"><span>Create</span></button>
+    <span class="grow"></span>
+    <button data-panel="projects" data-icon="folder"><span>Projects</span></button>
+  </nav>
+  <aside class="panel" id="panel"></aside>
+  <main class="work">
+    <div class="stage" id="stage"><div class="canvas-wrap" id="canvasWrap">
+      <canvas id="cv"></canvas>
+      <svg id="ov"></svg><textarea id="inlineText" spellcheck="false" hidden></textarea>
+      <div id="guideV" class="guide v"></div><div id="guideH" class="guide h"></div>
+      <div id="gridOv" class="gridov" hidden></div>
+      <div id="safeZone" class="safe-zone"><i class="sz-top"></i><i class="sz-right"></i><i class="sz-bottom"></i><span>Keep text inside. Not exported.</span></div>
+    </div></div>
+    <div class="playbar" id="playbar"></div>
+  </main>
+  <aside class="inspector" id="inspector"></aside>
+</div>
+<div class="tl-size" id="tlSize" title="Drag to resize"></div>
+<section class="timeline" id="timeline"></section>
+<section class="page" id="shortsPage"></section>
+<section class="page" id="musicPage"></section>
+<section class="page" id="threedPage"></section>
+<div id="modal" class="modal"></div>
+<div id="toast" class="toast" role="status"></div>
+<div id="dropOverlay" class="drop-overlay"><div>Drop files to add them</div></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

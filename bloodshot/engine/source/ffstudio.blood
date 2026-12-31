@@ -1,0 +1,467 @@
+/// FrameForge Studio scenes. One film, many adjustable 3D shots, driven by --set from the editor.
+namespace bloodshot.ffstudio
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv const TAU: f32 = 6.2831855
+
+priv struct Settings {
+    scene: str
+    mat: str
+    mood: str
+    cam: str
+    shape: str
+    image: str
+    model: str
+    color: bloodshot.V3
+    color2: bloodshot.V3
+    back: bloodshot.V3
+    dur_ms: u64
+    energy: f32
+    zoom: f32
+    spp: u32
+}
+
+priv fn rgb(c: ui.Color) -> bloodshot.V3 { v(c.r, c.g, c.b) }
+
+priv fn controls(mut p: bloodshot.FilmParams) -> Settings fails { bloodshot.Error } {
+    let scene = p.choice(bloodshot.ChoiceParam { name: "scene", initial: "title", choices: ["title", "vinyl", "frame", "phone", "orbs", "bars", "helix", "model"], help: "Which shot" })?
+    let mat = p.choice(bloodshot.ChoiceParam { name: "material", initial: "gold", choices: ["gold", "silver", "copper", "chrome", "gloss", "matte", "glass", "stone", "neon", "own"], help: "Finish of the subject" })?
+    let mood = p.choice(bloodshot.ChoiceParam { name: "light", initial: "studio", choices: ["studio", "warm", "cool", "noir", "bright"], help: "Lighting" })?
+    let cam = p.choice(bloodshot.ChoiceParam { name: "camera", initial: "sway", choices: ["sway", "push", "pull", "rise", "still"], help: "Camera move" })?
+    let shape = p.text(bloodshot.TextParam { name: "shape", initial: "", max_bytes: 4000, help: "Outline file" })?
+    let image = p.text(bloodshot.TextParam { name: "image", initial: "", max_bytes: 4000, help: "Picture file" })?
+    let model = p.text(bloodshot.TextParam { name: "model", initial: "", max_bytes: 4000, help: "GLB or OBJ file" })?
+    let color = p.color(bloodshot.ColorParam { name: "color", initial: ui.Color.srgb(217u8, 72u8, 15u8, 1.0), help: "Main color" })?
+    let color2 = p.color(bloodshot.ColorParam { name: "color2", initial: ui.Color.srgb(255u8, 200u8, 61u8, 1.0), help: "Second color" })?
+    let back = p.color(bloodshot.ColorParam { name: "back", initial: ui.Color.srgb(23u8, 33u8, 43u8, 1.0), help: "Set color" })?
+    let dur = p.integer(bloodshot.IntParam { name: "dur", initial: 4000, min: 500, max: 60000, unit: "ms", help: "Length" })?
+    let energy = p.float(bloodshot.FloatParam { name: "energy", initial: 1.0, min: 0.0, max: 3.0, help: "Amount of movement" })?
+    let zoom = p.float(bloodshot.FloatParam { name: "zoom", initial: 1.0, min: 0.4, max: 3.0, help: "Closer or farther" })?
+    let spp = p.integer(bloodshot.IntParam { name: "spp", initial: 24, min: 1, max: 1024, help: "Samples per pixel" })?
+    Settings { scene, mat, mood, cam, shape, image, model, color: rgb(color), color2: rgb(color2), back: rgb(back), dur_ms: dur.to_u64(), energy: energy.to_f32(), zoom: zoom.to_f32(), spp: spp.to_u32() }
+}
+
+priv struct Part { mesh: bloodshot.MeshId, at: bloodshot.Transform3D, mat: Option<bloodshot.Material3D> }
+
+pub struct Rig {
+    priv s: Settings
+    priv parts: Vec<Part>
+    priv half: bloodshot.V3
+    priv pic: bloodshot.Map3D
+    priv pic_aspect: f32
+    priv has_pic: bool
+    priv card: bloodshot.MeshId
+    priv sweep: bloodshot.MeshId
+    priv floor: bloodshot.MeshId
+    priv ball: bloodshot.MeshId
+    priv block: bloodshot.MeshId
+    priv slat: bloodshot.MeshId
+    priv record: bloodshot.MeshId
+    priv label: bloodshot.MeshId
+    priv platter: bloodshot.MeshId
+    priv dot: bloodshot.MeshId
+    priv arm: bloodshot.MeshId
+    priv post: bloodshot.MeshId
+    priv head: bloodshot.MeshId
+    priv deck: bloodshot.MeshId
+    priv rail: bloodshot.MeshId
+    priv body: bloodshot.MeshId
+}
+
+// ------------------------------------------------------------------ finishes
+priv fn finish(name: str, c: bloodshot.V3) -> bloodshot.Material3D {
+    if name == "gold" { return bloodshot.Material3D { albedo: v(1.0, 0.66, 0.24), metallic: 1.0, roughness: 0.17 } }
+    if name == "silver" { return bloodshot.Material3D { albedo: v(0.93, 0.92, 0.89), metallic: 1.0, roughness: 0.2 } }
+    if name == "copper" { return bloodshot.Material3D { albedo: v(0.93, 0.48, 0.33), metallic: 1.0, roughness: 0.22 } }
+    if name == "chrome" { return bloodshot.Material3D { albedo: v(0.9, 0.92, 0.95), metallic: 1.0, roughness: 0.04 } }
+    if name == "matte" { return bloodshot.Material3D { albedo: c, roughness: 0.75 } }
+    if name == "glass" { return bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 0.02, ior: 1.5, transparent_shadows: true, sigma_a: v(1.0 - c.x, 1.0 - c.y, 1.0 - c.z).mul(1.6) } }
+    if name == "stone" { return bloodshot.Material3D { albedo: v(0.46, 0.41, 0.34), roughness: 0.92, triplanar_scale: 1.0, texture_strength: 0.8, texture_scale: 3.0 } }
+    if name == "neon" { return bloodshot.Material3D { albedo: c, roughness: 0.4, emission: c.mul(3.2).add(v(0.06, 0.06, 0.06)) } }
+    bloodshot.Material3D { albedo: c, roughness: 0.38, clearcoat: 0.85, coat_roughness: 0.08 }
+}
+
+// ------------------------------------------------------------------ lights: key, rim and fill per mood
+priv struct Mood { key: bloodshot.V3, rim: bloodshot.V3, fill: bloodshot.V3, env: bloodshot.V3 }
+priv fn mood(name: str) -> Mood {
+    if name == "warm" { return Mood { key: v(330.0, 215.0, 120.0), rim: v(150.0, 70.0, 34.0), fill: v(46.0, 32.0, 24.0), env: v(0.05, 0.034, 0.024) } }
+    if name == "cool" { return Mood { key: v(150.0, 215.0, 320.0), rim: v(80.0, 60.0, 190.0), fill: v(20.0, 34.0, 52.0), env: v(0.022, 0.034, 0.055) } }
+    if name == "noir" { return Mood { key: v(270.0, 262.0, 250.0), rim: v(44.0, 48.0, 56.0), fill: v(3.0, 3.0, 4.0), env: v(0.006, 0.006, 0.008) } }
+    if name == "bright" { return Mood { key: v(250.0, 246.0, 238.0), rim: v(130.0, 135.0, 142.0), fill: v(80.0, 81.0, 84.0), env: v(0.2, 0.21, 0.22) } }
+    Mood { key: v(270.0, 252.0, 226.0), rim: v(120.0, 138.0, 168.0), fill: v(42.0, 44.0, 50.0), env: v(0.045, 0.05, 0.058) }
+}
+
+priv fn lights(mut s: bloodshot.Scene3D, card: bloodshot.MeshId, name: str, aim: bloodshot.V3, size: f32, shiny: bool) {
+    let m = mood(name)
+    let up = v(0.0, 1.0, 0.0)
+    let k = size * size
+    s.area_light(card, aim.add(v(-3.4, 4.4, 3.6).mul(size)), aim, up, 3.0 * size, 2.6 * size, m.key.mul(k))
+    s.area_light(card, aim.add(v(4.4, 3.0, -2.4).mul(size)), aim, up, 1.0 * size, 4.0 * size, m.rim.mul(k))
+    s.area_light(card, aim.add(v(3.6, 1.6, 4.6).mul(size)), aim, up, 3.4 * size, 2.4 * size, m.fill.mul(k))
+    // a wide soft card behind the camera gives metal faces something to reflect
+    if shiny { s.area_light(card, aim.add(v(-2.2, 2.0, 9.0).mul(size)), aim, up, 9.0 * size, 3.5 * size, m.key.mul(0.8 * k)) }
+}
+
+// ------------------------------------------------------------------ camera. Sway returns to where it began, so it loops
+priv fn lens(r: Rig, t: f32, aspect: f32, aim: bloodshot.V3, dist: f32, height: f32, fit: f32, stop: f32) -> bloodshot.Camera3D {
+    let u = ui.clamp01(t / (r.s.dur_ms.to_f32() / 1000.0))
+    let w = TAU * u
+    let e = r.s.energy
+    let ease = u * u * (3.0 - 2.0 * u)
+    // a narrow picture steps back until the subject's width fits
+    let d = dist / r.s.zoom * std.num.max<f32>(1.0, fit / aspect)
+    let yaw = 0.0
+    let near = 1.0
+    let lift = height
+    if r.s.cam == "sway" { yaw = 0.3 * e * std.f32.sin(w); lift = height + 0.12 * dist * e * (std.f32.sin(w + 1.2) - std.f32.sin(1.2)) * 0.5 }
+    if r.s.cam == "push" { near = 1.0 + 0.55 * e * (1.0 - ease); yaw = 0.22 * e * (1.0 - ease) }
+    if r.s.cam == "pull" { near = 1.0 + 0.45 * e * ease }
+    if r.s.cam == "rise" { lift = height + dist * 0.42 * e * ease; yaw = -0.35 * e + 0.5 * e * ease }
+    let eye = aim.add(v(std.f32.sin(yaw) * d * near, lift * (d / dist), std.f32.cos(yaw) * d * near))
+    bloodshot.Camera3D.photograph(eye, aim, eye.distance(aim), 0.024, 0.05, stop)
+}
+
+priv fn is_metal(m: str) -> bool { m == "gold" || m == "silver" || m == "copper" || m == "chrome" }
+
+/// Metal and glass live from what they reflect, so they get a brighter room.
+priv fn glow(s: Settings) -> f32 {
+    let base: f32 = if s.mood == "noir" { 0.12 } else if s.mood == "bright" { 1.1 } else { 0.32 }
+    if is_metal(s.mat) || s.mat == "glass" { base * 1.7 } else { base }
+}
+
+priv fn spin(a: f32) -> bloodshot.Transform3D { bloodshot.Transform3D {}.yaw(a) }
+
+priv fn hash(i: u64) -> f32 {
+    let x = std.f32.sin(i.to_f32() * 127.1 + 3.7) * 43758.547
+    x - std.f32.floor(x)
+}
+
+priv fn turned(at: bloodshot.V3, turn: bloodshot.Transform3D) -> bloodshot.Transform3D { bloodshot.Transform3D { origin: at, ..turn } }
+
+priv fn title(r: Rig, mut s: bloodshot.Scene3D, u: f32) {
+    let floor = bloodshot.Material3D { albedo: r.s.back, roughness: 0.46 }
+    s.instance(r.sweep, bloodshot.Transform3D {}, floor)
+    let m = finish(r.s.mat, r.s.color)
+    let n = r.parts.len()
+    for i in 0..n {
+        s.instance(r.parts[i].mesh, r.parts[i].at, m)
+    }
+}
+
+priv fn vinyl(r: Rig, mut s: bloodshot.Scene3D, t: f32) {
+    let turns = std.num.max<f32>(1.0, std.f32.round(r.s.dur_ms.to_f32() / 1800.0 * std.num.max<f32>(r.s.energy, 0.0)))
+    let a = -TAU * turns * t / (r.s.dur_ms.to_f32() / 1000.0)
+    let still = r.s.energy < 0.01
+    let turn = spin(if still { 0.0 } else { a })
+    s.instance(r.sweep, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: r.s.back, roughness: 0.55 })
+    s.instance(r.deck, bloodshot.Transform3D.at(v(0.28, 0.17, 0.0)), finish(r.s.mat, r.s.color))
+    s.instance(r.platter, bloodshot.Transform3D.at(v(0.0, 0.36, 0.0)), bloodshot.Material3D { albedo: v(0.72, 0.72, 0.74), metallic: 1.0, roughness: 0.25 })
+    s.instance(r.record, turned(v(0.0, 0.41, 0.0), turn), bloodshot.Material3D { albedo: v(0.014, 0.014, 0.015), roughness: 0.3, anisotropy: 0.85, specular_weight: 1.6 })
+    let paper = if r.has_pic { bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), albedo_map: r.pic, roughness: 0.6 } } else { bloodshot.Material3D { albedo: r.s.color2, roughness: 0.6 } }
+    s.instance(r.label, turned(v(0.0, 0.433, 0.0), turn), paper)
+    if !r.has_pic { // a printed band makes the turning readable on a plain label
+        for i in 0..3 {
+            let b = turn.yaw(i.to_f32() * TAU / 3.0)
+            s.instance(r.dot, turned(v(0.0, 0.436, 0.0).add(b.vector(v(0.0, 0.0, 0.3))), b), bloodshot.Material3D { albedo: v(0.03, 0.03, 0.03), roughness: 0.6 })
+        }
+    }
+    let steel = bloodshot.Material3D { albedo: v(0.86, 0.87, 0.9), metallic: 1.0, roughness: 0.14 }
+    s.instance(r.post, bloodshot.Transform3D.at(v(0.0, 0.47, 0.0)).scaled(0.16, 0.5, 0.16), steel)
+    s.instance(r.post, bloodshot.Transform3D.at(v(1.78, 0.52, -0.95)), steel)
+    let bob = 0.012 * std.f32.sin(a) * (if still { 0.0 } else { 1.0 })
+    let sw = bloodshot.Transform3D {}.yaw(0.02 * std.f32.sin(a))
+    s.instance(r.arm, turned(v(1.78, 0.72 + bob, -0.95), sw), steel)
+    s.instance(r.head, turned(v(1.78, 0.72 + bob, -0.95), sw), bloodshot.Material3D { albedo: v(0.03, 0.03, 0.035), roughness: 0.35 })
+}
+
+priv fn picture(r: Rig, glow: bool) -> bloodshot.Material3D {
+    if !r.has_pic { return bloodshot.Material3D { albedo: r.s.color2, roughness: 0.6 } }
+    if glow { return bloodshot.Material3D { albedo: v(0.02, 0.02, 0.02), roughness: 0.25, emission: v(1.0, 1.0, 1.0), emissive_map: r.pic } }
+    bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), albedo_map: r.pic, roughness: 0.55 }
+}
+
+priv fn framed(r: Rig, mut s: bloodshot.Scene3D) {
+    s.instance(r.sweep, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: r.s.back, roughness: 0.8 })
+    let hh = if r.pic_aspect > 1.6 { 1.6 / r.pic_aspect } else { 1.0 }
+    let hw = hh * r.pic_aspect
+    let c = v(0.0, 1.55, -1.9)
+    let wood = finish(r.s.mat, r.s.color)
+    let b: f32 = 0.09
+    s.instance(r.rail, bloodshot.Transform3D.at(c.add(v(0.0, hh + b, 0.0))).scaled(2.0 * hw + 4.0 * b, 2.0 * b, 0.16), wood)
+    s.instance(r.rail, bloodshot.Transform3D.at(c.add(v(0.0, -hh - b, 0.0))).scaled(2.0 * hw + 4.0 * b, 2.0 * b, 0.16), wood)
+    s.instance(r.rail, bloodshot.Transform3D.at(c.add(v(hw + b, 0.0, 0.0))).scaled(2.0 * b, 2.0 * hh, 0.16), wood)
+    s.instance(r.rail, bloodshot.Transform3D.at(c.add(v(-hw - b, 0.0, 0.0))).scaled(2.0 * b, 2.0 * hh, 0.16), wood)
+    s.instance(r.card, bloodshot.Transform3D.at(c.add(v(0.0, 0.0, 0.02))).scaled(2.0 * hw, 2.0 * hh, 1.0), picture(r, false))
+}
+
+priv fn phone(r: Rig, mut s: bloodshot.Scene3D, u: f32) {
+    s.instance(r.sweep, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: r.s.back, roughness: 0.42 })
+    let e = r.s.energy
+    let a = 0.32 * e * std.f32.sin(TAU * u)
+    let at = v(0.0, 1.45 + 0.05 * e * std.f32.sin(2.0 * TAU * u), 0.0)
+    let m = spin(a).pitch(-0.08)
+    s.instance(r.body, turned(at, m), finish(r.s.mat, r.s.color))
+    s.instance(r.card, turned(at.add(m.vector(v(0.0, 0.0, 0.079))), m).scaled(1.06, 2.28, 1.0), picture(r, true))
+}
+
+priv fn orbs(r: Rig, mut s: bloodshot.Scene3D, u: f32) {
+    s.instance(r.sweep, bloodshot.Transform3D.at(v(0.0, -2.2, 0.0)), bloodshot.Material3D { albedo: r.s.back, roughness: 0.5 })
+    for i in 0..17 {
+        let a = hash(i * 3 + 1)
+        let b = hash(i * 3 + 2)
+        let c = hash(i * 3 + 3)
+        let w = TAU * (u + a)
+        let k = 1.0 + (i % 2).to_f32()
+        let e = r.s.energy
+        let at = v((a - 0.5) * 6.4 + 0.22 * e * std.f32.sin(w), (b - 0.5) * 3.4 + 0.3 * e * std.f32.sin(k * w + 6.0 * b), (c - 0.5) * 3.6 + 0.2 * e * std.f32.cos(w))
+        let z = 0.18 + 0.5 * hash(i + 71) * hash(i + 71)
+        let m = if i % 3 == 0 { finish(r.s.mat, r.s.color) } else if i % 3 == 1 { finish("gloss", r.s.color) } else { finish("gloss", r.s.color2) }
+        s.instance(r.ball, bloodshot.Transform3D.at(at).scaled(z, z, z), m)
+    }
+}
+
+priv fn bars(r: Rig, mut s: bloodshot.Scene3D, u: f32) {
+    for z in 0..12 {
+        for x in 0..18 {
+            let px = (x.to_f32() - 8.5) * 0.52
+            let pz = (z.to_f32() - 8.0) * 0.52
+            let d = std.f32.sqrt(px * px + pz * pz)
+            let h = 0.42 * r.s.energy * (std.f32.sin(d * 1.5 - TAU * u) + 0.6 * std.f32.sin(px * 0.9 + pz * 0.5 + TAU * u))
+            let k = ui.clamp01(h * 1.1 + 0.3)
+            let m = if (x * 7 + z * 13) % 11 == 0 { finish(r.s.mat, r.s.color2) } else { finish("gloss", r.s.back.lerp(r.s.color, k)) }
+            s.instance(r.block, bloodshot.Transform3D.at(v(px, h - 1.0, pz)), m)
+        }
+    }
+}
+
+priv fn helix(r: Rig, mut s: bloodshot.Scene3D, u: f32) {
+    s.instance(r.sweep, bloodshot.Transform3D.at(v(0.0, -2.6, 0.0)), bloodshot.Material3D { albedo: r.s.back, roughness: 0.4 })
+    for i in 0..44 {
+        let k = i.to_f32() / 43.0
+        // half a turn of a symmetrical slat looks the same, so the loop closes
+        let a = 3.0 * k + 0.55 * r.s.energy * std.f32.sin(TAU * (u + k)) + TAU * 0.5 * u
+        let w = 1.0 + 0.35 * std.f32.sin(TAU * (k * 1.5 - u))
+        s.instance(r.slat, turned(v(0.0, (k - 0.5) * 3.9, 0.0), spin(a)).scaled(w, 1.0, 1.0), finish(r.s.mat, r.s.color.lerp(r.s.color2, k)))
+    }
+}
+
+priv fn model(r: Rig, mut s: bloodshot.Scene3D, u: f32) {
+    s.instance(r.sweep, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: r.s.back, roughness: 0.4 })
+    let turn = spin(TAU * u * std.f32.round(r.s.energy))
+    s.instance(r.platter, bloodshot.Transform3D.at(v(0.0, 0.07, 0.0)).scaled(1.0, 1.6, 1.0), bloodshot.Material3D { albedo: r.s.color2, roughness: 0.4, clearcoat: 0.6, coat_roughness: 0.1 })
+    let stand = turned(v(0.0, 0.13, 0.0), turn)
+    for i in 0..r.parts.len() {
+        let m = if r.s.mat == "own" { r.parts[i].mat ?? finish("gloss", r.s.color) } else { finish(r.s.mat, r.s.color) }
+        s.instance(r.parts[i].mesh, bloodshot.Transform3D.compose(stand, r.parts[i].at), m)
+    }
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+        view.stack("shot", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            let u = t / (r.s.dur_ms.to_f32() / 1000.0)
+            let aspect = stage.canvas.w / stage.canvas.h
+            let k = r.s.scene
+            let aim = v(0.0, 1.2, 0.0)
+            let dist: f32 = 6.0
+            let height: f32 = 0.6
+            let fit: f32 = 1.5
+            let stop: f32 = 8.0
+            if k == "title" { aim = v(0.0, r.half.y, 0.0); dist = std.num.max<f32>(3.6, r.half.y * 6.6); fit = 5.3 * r.half.x / dist; height = 0.09 * dist }
+            if k == "vinyl" { aim = v(0.24, 0.36, 0.05); dist = 5.9; height = 4.1; fit = 1.4; stop = 11.0 }
+            if k == "frame" { aim = v(0.0, 1.5, -1.9); dist = 5.6; height = 0.1; fit = 1.5 }
+            if k == "phone" { aim = v(0.0, 1.45, 0.0); dist = 6.2; height = 0.15; fit = 0.62 }
+            if k == "orbs" { aim = v(0.0, 0.0, 0.0); dist = 6.4; height = 0.3; fit = 0.9; stop = 2.8 }
+            if k == "bars" { aim = v(0.0, -0.75, -0.9); dist = 5.6; height = 3.6; fit = 0.9; stop = 5.6 }
+            if k == "helix" { aim = v(0.0, 0.0, 0.0); dist = 8.6; height = 0.9; fit = 0.8 }
+            if k == "model" { aim = v(0.0, 0.13 + r.half.y, 0.0); dist = 6.8; height = 1.1; fit = 1.0 }
+            let open = lens(r, t, aspect, aim, dist, height, fit, stop)
+            let big = if k == "title" { std.num.max<f32>(1.0, r.half.x * 0.42) } else { 1.0 }
+            stage.scene3d.begin(open, bloodshot.Trace3D {
+                spp: r.s.spp, bounces: 6u32, sample_key: .Some(191u64), denoise_passes: 4u32, coverage_filter: 0.62
+                environment: mood(r.s.mood).env.mul(0.4), exposure: 1.1
+                hdri: bloodshot.Environment3D { studio: true, strength: glow(r.s), probability: 0.4 }
+            })
+            if k == "title" { title(r, mut stage.scene3d, u) }
+            if k == "vinyl" { vinyl(r, mut stage.scene3d, t) }
+            if k == "frame" { framed(r, mut stage.scene3d) }
+            if k == "phone" { phone(r, mut stage.scene3d, u) }
+            if k == "orbs" { orbs(r, mut stage.scene3d, u) }
+            if k == "bars" { bars(r, mut stage.scene3d, u) }
+            if k == "helix" { helix(r, mut stage.scene3d, u) }
+            if k == "model" { model(r, mut stage.scene3d, u) }
+            lights(mut stage.scene3d, r.card, r.s.mood, aim, big, is_metal(r.s.mat))
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade { log_contrast: 1.04, bloom_threshold: 1.4, bloom_intensity: 0.05, bloom_radius_px: 20.0, vignette: 0.14 })
+        }
+    }
+}
+
+// ------------------------------------------------------------------ loading
+priv fn bad(msg: str) -> bloodshot.Error { bloodshot.err(bloodshot.ErrorKind.Io, msg) }
+
+/// Lines of "o x y x y ..." start a solid; "h x y ..." cut holes in the solid before it.
+priv fn outlines(text: str, mut g: bloodshot.Geometry3D, mut parts: Vec<Part>, depth: f32) -> bloodshot.V3 fails { bloodshot.Error } {
+    let raw_vec = std.bytes.of_str(text)
+    let raw = raw_vec.view_of()
+    let n = raw.len
+    let pos = 0u64
+    let outer: Vec<bloodshot.Point2> = []
+    let holes: Vec<Vec<bloodshot.Point2>> = []
+    let half = v(0.0, 0.0, 0.5 * depth)
+    while pos <= n {
+        let ls = pos
+        while pos < n && raw[pos] != 10u8 { pos += 1 }
+        let le = pos
+        pos += 1
+        let kind = if le > ls { raw[ls] } else { 0u8 }
+        if kind == 111u8 || pos > n {
+            if outer.len() >= 3 {
+                let m = bloodshot.Mesh3D.extrude_polygon(outer.view_of(), holes.view_of(), bloodshot.ExtrudeOptions { depth, bevel: 0.022, bevel_segments: 3u32 })
+                if m.indices.len() > 0 { parts.push(Part { mesh: g.add(move m), at: bloodshot.Transform3D {}, mat: .None }) }
+            }
+            outer.clear()
+            holes.clear()
+        }
+        if kind == 0u8 { continue }
+        let pts: Vec<bloodshot.Point2> = []
+        let k = ls + 1
+        let have = false
+        let first: f32 = 0.0
+        while k < le {
+            while k < le && raw[k] <= 32u8 { k += 1 }
+            if k >= le { break }
+            let a = k
+            while k < le && raw[k] > 32u8 { k += 1 }
+            let x = (std.num.parse_f64(text[a..k]) ?? fail bad("bad number in the outline file")).to_f32()
+            if have {
+                pts.push(bloodshot.pt2(first, x))
+                half = v(std.num.max<f32>(half.x, std.f32.abs(first)), std.num.max<f32>(half.y, x * 0.5), half.z)
+            } else { first = x }
+            have = !have
+        }
+        if kind == 111u8 { outer = move pts } else { holes.push(move pts) }
+    }
+    half
+}
+
+priv fn disc_uv(radius: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let up = v(0.0, 1.0, 0.0)
+    m.vertex(v(0.0, 0.0, 0.0), up, 0.5, 0.5)
+    for i in 0..97 {
+        let a = TAU * i.to_f32() / 96.0
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        m.vertex(v(radius * c, 0.0, radius * s), up, 0.5 + 0.5 * c, 0.5 - 0.5 * s)
+    }
+    for i in 1..97 { m.triangle(0, i + 1, i) }
+    m
+}
+
+priv fn record_mesh() -> bloodshot.Mesh3D {
+    let p: Vec<bloodshot.Profile3D> = [bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(1.44, 0.0), bloodshot.profile3d(1.455, 0.011), bloodshot.profile3d(1.44, 0.022)]
+    // concentric grooves, with smooth bands between songs
+    for i in 0..150 {
+        let k = i.to_f32() / 149.0
+        let r = 1.415 - k * 0.83
+        let quiet = i % 37 == 36
+        p.push(bloodshot.profile3d(r, if quiet || i % 2 == 0 { 0.022 } else { 0.0165 }))
+    }
+    p.push(bloodshot.profile3d(0.55, 0.022))
+    p.push(bloodshot.profile3d(0.0, 0.022))
+    bloodshot.Mesh3D.lathe(p.view_of(), 192)
+}
+
+priv fn build(move s: Settings) -> bloodshot.Scene<Rig> needs { std.sys.Fs, bloodshot.Host } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let parts: Vec<Part> = []
+    let half = v(1.0, 0.8, 0.2)
+    if s.scene == "title" && s.shape.len > 0 {
+        let text = try { std.sys.Fs.read_text(s.shape)? } catch { _ => fail bad("could not read the outline file") }
+        half = outlines(text, mut g, mut parts, 0.34)?
+    }
+    if s.scene == "model" && s.model.len > 0 {
+        let lo = v(1.0e9, 1.0e9, 1.0e9)
+        let hi = v(-1.0e9, -1.0e9, -1.0e9)
+        let raw: Vec<Part> = []
+        if s.model.ends_with(".obj") {
+            let text = try { std.sys.Fs.read_text(s.model)? } catch { _ => fail bad("could not read the model") }
+            raw.push(Part { mesh: g.add(bloodshot.Mesh3D.obj(text)?), at: bloodshot.Transform3D {}, mat: .None })
+        } else {
+            for i in bloodshot.load_gltf_file(mut g, s.model)? { raw.push(Part { mesh: i.part.mesh, at: i.world, mat: .Some(i.part.material) }) }
+        }
+        for i in 0..raw.len() {
+            let m = g.mesh(raw[i].mesh)?
+            for q in m.positions { let w = raw[i].at.point(q); lo = lo.min(w); hi = hi.max(w) }
+        }
+        let size = hi.sub(lo)
+        let k = std.num.min<f32>(2.5 / std.num.max<f32>(size.y, 1.0e-6), 2.7 / std.num.max<f32>(std.num.max<f32>(size.x, size.z), 1.0e-6))
+        let shift = bloodshot.Transform3D { x: v(k, 0.0, 0.0), y: v(0.0, k, 0.0), z: v(0.0, 0.0, k), origin: v(-0.5 * k * (lo.x + hi.x), -k * lo.y, -0.5 * k * (lo.z + hi.z)) }
+        for i in 0..raw.len() { parts.push(Part { mesh: raw[i].mesh, at: bloodshot.Transform3D.compose(shift, raw[i].at), mat: raw[i].mat.clone() }) }
+        half = size.mul(0.5 * k)
+    }
+    let pic = bloodshot.Map3D {}
+    let pic_aspect: f32 = 1.0
+    let has_pic = false
+    if s.image.len > 0 {
+        let im = bloodshot.decode_image_rgba(s.image)?
+        pic = g.image(im.width, im.height, im.rgba.view_of())?.clamp()
+        pic_aspect = im.width.to_f32() / im.height.to_f32()
+        has_pic = true
+    }
+    let arm = bloodshot.Mesh3D {}
+    let tip = v(-1.08, -0.2, 1.52)
+    arm.push_tube(v(0.0, 0.0, -0.45), v(0.0, 0.0, 0.0), bloodshot.TubeOptions { r0: 0.075, r1: 0.075 })
+    arm.push_tube(v(0.0, 0.0, 0.0), tip, bloodshot.TubeOptions { r0: 0.032, r1: 0.026 })
+    let head = bloodshot.Mesh3D {}
+    head.push_beveled_box(v(0.15, 0.09, 0.32), 0.02, 3, bloodshot.Transform3D.look_at(tip, tip.add(v(-1.08, -0.1, 1.52)), v(0.0, 1.0, 0.0)))
+    let rig = Rig {
+        parts: move parts, half, pic, pic_aspect, has_pic
+        card: g.add(bloodshot.Mesh3D.panel())
+        sweep: g.add(bloodshot.Mesh3D.cyclorama(60.0, 24.0, if s.scene == "frame" { -2.0 } else { -9.0 }, if s.scene == "frame" { 0.05 } else { 3.6 }, 22.0))
+        floor: g.add(bloodshot.Mesh3D.disc(20.0, 64))
+        ball: g.add(bloodshot.Mesh3D.icosphere(1.0, 5u32))
+        block: g.add(bloodshot.Mesh3D.slab_segs(v(0.47, 1.6, 0.47), 0.05, 4))
+        slat: g.add(bloodshot.Mesh3D.slab_segs(v(2.3, 0.085, 0.42), 0.035, 4))
+        record: g.add(record_mesh())
+        label: g.add(disc_uv(0.52))
+        platter: g.add(bloodshot.Mesh3D.lathe([bloodshot.profile3d(0.0, -0.05), bloodshot.profile3d(1.47, -0.05), bloodshot.profile3d(1.5, -0.03), bloodshot.profile3d(1.5, 0.02), bloodshot.profile3d(1.47, 0.045), bloodshot.profile3d(0.0, 0.045)], 144))
+        dot: g.add(bloodshot.Mesh3D.slab_segs(v(0.34, 0.004, 0.05), 0.002, 1))
+        arm: g.add(move arm), head: g.add(move head)
+        post: g.add(bloodshot.Mesh3D.lathe([bloodshot.profile3d(0.0, -0.18), bloodshot.profile3d(0.19, -0.18), bloodshot.profile3d(0.2, -0.16), bloodshot.profile3d(0.2, 0.14), bloodshot.profile3d(0.18, 0.17), bloodshot.profile3d(0.0, 0.17)], 72))
+        deck: g.add(bloodshot.Mesh3D.slab_segs(v(4.3, 0.34, 3.4), 0.07, 5))
+        rail: g.add(bloodshot.Mesh3D.slab_segs(v(1.0, 1.0, 1.0), 0.04, 3))
+        body: g.add(bloodshot.Mesh3D.slab_segs(v(1.18, 2.42, 0.15), 0.06, 6))
+        s: move s
+    }
+    let dur = bloodshot.ms(rig.s.dur_ms)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Start")
+    seq.seek(dur)
+    bloodshot.Scene<Rig> {
+        title: "FrameForge scene", duration_ns: dur, rig: move rig, geometry: move g
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(30u32), ..bloodshot.CanvasSpec.hd1080p60() }, tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let s = controls(mut params)?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        bloodshot.run_scene_cli(build(move s)?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("bloodshot: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}
