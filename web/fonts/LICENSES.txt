@@ -1,0 +1,2 @@
+The fonts in this folder come from the Fontsource packages (fontsource.org) and are free to use, also in commercial videos.
+Permanent Marker and Special Elite: Apache License 2.0. All others: SIL Open Font License 1.1.

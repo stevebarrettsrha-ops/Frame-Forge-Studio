@@ -1,0 +1,6 @@
+/data/
+/exports/
+/runtime/
+__pycache__/
+/bloodshot/engine/core/libavcodec.so.62
+/bloodshot/engine/core/*.part
